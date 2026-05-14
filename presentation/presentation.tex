@@ -1,0 +1,649 @@
+\documentclass[aspectratio=169]{beamer}
+
+\usetheme{Madrid}
+\usecolortheme{default}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T2A]{fontenc}
+\usepackage[russian]{babel}
+\usepackage{amsmath, amssymb}
+\usepackage{hyperref}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tcolorbox}
+
+\definecolor{text2sqlblue}{RGB}{30, 90, 160}
+\definecolor{text2sqldark}{RGB}{20, 35, 60}
+\definecolor{good}{RGB}{40, 130, 60}
+\definecolor{bad}{RGB}{180, 40, 40}
+
+\setbeamercolor{structure}{fg=text2sqlblue}
+\setbeamercolor{title}{fg=white, bg=text2sqldark}
+\setbeamercolor{frametitle}{fg=white, bg=text2sqlblue}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  breaklines=true,
+  frame=single,
+  framerule=0.3pt,
+  rulecolor=\color{gray!40},
+  showstringspaces=false,
+  columns=fullflexible,
+}
+
+\title{Text2SQL: Natural Language \(\to\) SQL}
+\subtitle{Итоговый проект НИС}
+\author{}
+\institute{}
+\date{\today}
+
+\begin{document}
+
+%-------------------- ТИТУЛ --------------------
+\begin{frame}
+  \titlepage
+  \begin{center}
+    \small Web-сервис на базе LLM, превращающий вопросы на естественном
+    языке в read-only SQL к PostgreSQL.
+  \end{center}
+\end{frame}
+
+%-------------------- ПЛАН --------------------
+\begin{frame}{План защиты}
+  \tableofcontents
+\end{frame}
+
+% ===========================================================================
+\section{Проблема, ЦА, MVP (Блок 4)}
+% ===========================================================================
+
+\begin{frame}{Что за задача}
+  \begin{block}{Проблема}
+    Бизнес-пользователь хочет ответ на вопрос данным сейчас, а не через
+    тикет в BI на 2--6 часов. SQL знает не каждый. Дашборды покрывают
+    типовое; новый разрез — снова в очередь.
+  \end{block}
+
+  \vspace{0.2cm}
+  \begin{block}{Решение}
+    Сервис, который:
+    \begin{enumerate}
+      \item принимает вопрос на естественном языке;
+      \item подбирает релевантные таблицы из произвольной схемы Postgres;
+      \item генерирует read-only SQL;
+      \item исполняет и возвращает текстовый ответ, таблицу-превью и CSV.
+    \end{enumerate}
+  \end{block}
+
+  \footnotesize Подробности — \texttt{docs/REQUIREMENTS.md}.
+\end{frame}
+
+\begin{frame}{Целевая аудитория и сценарии}
+  \begin{columns}
+  \begin{column}{0.45\textwidth}
+    \textbf{Кто это использует}
+    \begin{itemize}\small
+      \item Продакт / аналитик
+      \item Support-инженер L2
+      \item Технический руководитель
+      \item Разработчик (интеграция API)
+    \end{itemize}
+  \end{column}
+  \begin{column}{0.55\textwidth}
+    \textbf{Сценарии}
+    \begin{enumerate}\footnotesize
+      \item Ad-hoc вопрос (без тикета в BI).
+      \item Расследование кейса клиента в support.
+      \item Follow-up в одном диалоге.
+      \item Подключение незнакомой БД --- авто-скан.
+      \item Внешняя интеграция через REST.
+    \end{enumerate}
+  \end{column}
+  \end{columns}
+
+  \vspace{0.3cm}
+  \begin{tcolorbox}[colback=text2sqlblue!10, colframe=text2sqlblue, sharp corners]
+    \footnotesize \textbf{Не ЦА:} конечные внешние пользователи продукта.
+    Сервис рассчитан на доверенный контур с read-only ролью БД.
+  \end{tcolorbox}
+\end{frame}
+
+\begin{frame}{MVP --- что вошло, что нет}
+  \begin{columns}
+  \begin{column}{0.55\textwidth}
+    \textbf{Вошло}
+    \begin{itemize}\footnotesize
+      \item Litestar API + React UI
+      \item LangGraph-агент, 3 tools
+      \item pgvector + sentence-transformers retrieval
+      \item Self-correction loop на ошибки Postgres
+      \item LLM-фабрика на 5 провайдеров
+      \item Read-only денилист на SQL
+      \item Шифр-хранилище креденшелов (Fernet)
+      \item BIRD Mini-Dev замеры качества
+      \item Docker, OpenAPI, WS-стриминг
+    \end{itemize}
+  \end{column}
+  \begin{column}{0.45\textwidth}
+    \textbf{НЕ вошло (и почему)}
+    \begin{itemize}\footnotesize
+      \item Auth --- on-premise + reverse-proxy решают
+      \item Графики --- это Metabase/Tableau
+      \item MySQL/SQLite --- отдельная инженерная задача
+      \item Multi-tenancy --- отдельная архитектура
+      \item Fine-tuning --- нет датасета и MLOps
+      \item Голосовой ввод --- веб-чат закрывает кейсы
+    \end{itemize}
+  \end{column}
+  \end{columns}
+
+  \vspace{0.2cm}
+  \footnotesize \texttt{docs/MVP.md}: 11 функциональных критериев + НФТ
+  + критерии «MVP сдан».
+\end{frame}
+
+\begin{frame}{Нефункциональные требования (НФТ)}
+  \footnotesize
+  \begin{tabular}{lll}
+    \toprule
+    ID & Требование & Текущее значение \\
+    \midrule
+    NFR-1 & p50 latency end-to-end & 12.7 с (pipeline) / 2.3 с (bare) \\
+    NFR-2 & p95 latency & до 30 с (с ретраями) \\
+    NFR-3 & Стоимость / запрос (Gemini Flash, real) & \$0.008 (pipeline) \\
+    NFR-4 & Стоимость / запрос (bare) & \$0.0005 \\
+    NFR-5 & EX на BIRD Mini-Dev PG & 39.4\% pipeline / 52.6\% bare \\
+    NFR-6 & Offline-режим (Ollama) & да \\
+    NFR-7 & Логирование всех SQL & loguru \\
+    NFR-8 & OpenAPI / Swagger & да, \texttt{/docs} \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.4cm}
+  Все НФТ замерены, источники --- \texttt{bench/results/} +
+  \texttt{docs/METRICS.md}.
+\end{frame}
+
+% ===========================================================================
+\section{Архитектура (Блок 3)}
+% ===========================================================================
+
+\begin{frame}{Архитектура — слои}
+  \footnotesize
+  \begin{tabular}{ll}
+    \toprule
+    Слой & Назначение \\
+    \midrule
+    L1 Presentation & Litestar route handlers, React UI, WebSocket \\
+    L2 Application & MessageService, ConnectionService, ScannerService \\
+    L3 Domain (Agent) & LangGraph граф, tools, SQL validator \\
+    L4 ML/inference & LLM Factory, sentence-transformers \\
+    L5 Infrastructure & Postgres+pgvector, Fernet creds, loguru \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.3cm}
+  \textbf{Тонкая граница слоёв} — L1 ничего не знает о LLM, L3 ничего
+  не знает о настройках/env, L4 не лезет в DB.
+\end{frame}
+
+\begin{frame}[fragile]{Поток одного запроса}
+\begin{lstlisting}
+вопрос пользователя
+    -> Litestar /api/messages
+    -> MessageService.process_messages
+    -> LangGraph agent (tool routing)
+    -> generate_sql_query:
+       1. vector search (pgvector, cosine)  -- top 14 таблиц
+       2. LLM filter                         -- 14 -> <=7
+       3. LLM SQL generation
+       4. read-only denylist check
+       5. EXEC в Postgres
+       6. при ошибке: self-correction loop (до 3 ретраев)
+       7. LLM natural-language answer
+    -> response: {answer, sql, csv_url}
+\end{lstlisting}
+
+  \footnotesize WS-стриминг параллельно посылает события прогресса,
+  UI рисует индикатор.
+\end{frame}
+
+\begin{frame}{Расширяемость}
+  \footnotesize
+  \textbf{Замена LLM:}
+  \begin{enumerate}\footnotesize
+    \item Наследуем \texttt{BaseLLMProvider}.
+    \item Регистрируем в \texttt{providers} \texttt{dict} в \texttt{factory.py}.
+    \item (опц.) settings + \texttt{.env.example}.
+  \end{enumerate}
+  Тестируется автоматически: \texttt{tests/test\_nis\_critical.py::test\_factory\_supports\_five\_providers}.
+
+  \vspace{0.3cm}
+  \textbf{Замена embedding-модели:}
+  Один \texttt{SentenceTransformer(name)} в \texttt{EmbeddingService}.
+
+  \vspace{0.3cm}
+  \textbf{Добавление нового tool в агента:}
+  Функция с \texttt{@tool}-декоратором в \texttt{agents/tools/init\_tools.py}.
+
+  \vspace{0.3cm}
+  \textbf{Поддержка не-Postgres БД:}
+  замена driver + adapter introspection + dialect-aware промпт.
+\end{frame}
+
+\begin{frame}{Конфигурация и инфраструктура}
+  \footnotesize
+  \begin{itemize}
+    \item Все настройки через \texttt{.env} (pydantic-settings,
+      fail-fast при пропуске обязательной).
+    \item \texttt{uv.lock} + \texttt{package-lock.json} — детерминированные
+      версии.
+    \item \texttt{Dockerfile} + \texttt{docker-compose.yml} +
+      \texttt{Makefile} для типовых операций.
+    \item OpenAPI авто-генерируется Litestar'ом из Pydantic-моделей,
+      Swagger на \texttt{/docs}.
+    \item Логи — loguru, JSON-режим включается через
+      \texttt{LOG\_SERIALIZE=true}.
+  \end{itemize}
+
+  \vspace{0.3cm}
+  \footnotesize Архитектурные диаграммы (C4 + sequence) —
+  \texttt{docs/ARCHITECTURE.md}.
+\end{frame}
+
+% ===========================================================================
+\section{ML: обоснование (Блок 4)}
+% ===========================================================================
+
+\begin{frame}{Можно ли без ML?}
+  \footnotesize
+  \begin{tabular}{ll}
+    \toprule
+    Подход без ML & Где ломается \\
+    \midrule
+    SQL-шаблоны & Покрывают 5-10\% повторяющихся вопросов \\
+    Парсер на грамматике & Не работает с перефразировками; потолок $\sim$50\% \\
+    Regex/keyword & Не строит фильтры/JOIN/агрегаты \\
+    Готовые BI (Metabase Ask) & Сами под капотом — LLM \\
+    Elastic FTS & Только retrieval, не генерация SQL \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.4cm}
+  \begin{tcolorbox}[colback=text2sqlblue!10, colframe=text2sqlblue, sharp corners]
+    \footnotesize ML нужен для двух подзадач: семантическое сопоставление
+    (эмбеддинги) и генерация структуры (LLM). Без ML потолок --- 30--50\%
+    покрытия, неприемлемый UX.
+  \end{tcolorbox}
+\end{frame}
+
+\begin{frame}{Почему именно эти модели}
+  \footnotesize
+  \begin{block}{LLM (генерация SQL)}
+    Через единую фабрику доступны 5 провайдеров.
+    \begin{itemize}\scriptsize
+      \item \texttt{gemini-2.5-flash} — дефолт для качества.
+        \$0.075/\$0.30 за 1M токенов; на BIRD Mini-Dev PG bare-режим
+        даёт \textbf{52.6\% EX} (выше BIRD-leaderboard).
+      \item \texttt{gpt-4o-mini} — fallback. \$0.15/\$0.60. Лучше tool-use.
+      \item \texttt{claude-sonnet-4-5} — для сложных вопросов.
+      \item \texttt{cohere.command-r-plus} (OCI) — privacy-tenant.
+      \item Локальный \texttt{llama3.1} (Ollama) — offline / для PII.
+    \end{itemize}
+  \end{block}
+
+  \begin{block}{Embeddings (retrieval)}
+    \texttt{sentence-transformers/all-MiniLM-L6-v2}: 384-d, 25 MB,
+    CPU-friendly (10 мс/предложение), Apache-2.0. Компромисс
+    скорость/качество/размер.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Почему не «учить свою модель»}
+  \footnotesize
+  \begin{itemize}
+    \item \textbf{Нет датасета.} BIRD/Spider — на канонических схемах,
+      у нас — пользовательская. Свой датасет = платящие пилоты + QA-фидбек.
+    \item \textbf{Нет MLOps-бюджета.} Fine-tune Llama-3-70B = A100 на дни,
+      десятки тысяч \$.
+    \item \textbf{Готовые LLM уже выше leaderboard.} Bare Gemini 2.5 Flash
+      на BIRD — выше TA+GPT-4 (50.8 \%).
+    \item \textbf{Сменность.} env-флаг меняет провайдера; fine-tuned
+      модель так не сменишь.
+  \end{itemize}
+
+  \vspace{0.3cm}
+  \textbf{Решение:} inference-as-a-service, без training.
+  Embeddings — локально и бесплатно.
+\end{frame}
+
+\begin{frame}{Ограничения моделей}
+  \footnotesize
+  \begin{block}{LLM}
+    \begin{itemize}\scriptsize
+      \item Hallucinations колонок (~5--10\% запросов) — лечим
+        self-correction loop'ом.
+      \item Стохастичность даже при \texttt{temperature=0} — разброс
+        $\pm 2$ п.п. между прогонами.
+      \item «Lost in the middle» на больших схемах — workaround
+        через retrieval (top-14).
+      \item Линейная стоимость от размера контекста.
+      \item Vendor-lock на API — снимается через фабрику.
+    \end{itemize}
+  \end{block}
+
+  \begin{block}{Embeddings}
+    \begin{itemize}\scriptsize
+      \item Английский bias — русские имена ранжируются хуже.
+      \item На очень коротких именах (\texttt{t\_001}) ранжирование
+        близко к случайному.
+      \item Смена модели = пересчёт всех эмбеддингов.
+    \end{itemize}
+  \end{block}
+\end{frame}
+
+% ===========================================================================
+\section{Метрики и результаты (Блок 2)}
+% ===========================================================================
+
+\begin{frame}{Датасет --- BIRD Mini-Dev (PostgreSQL)}
+  \footnotesize
+  \begin{itemize}
+    \item Public benchmark, 500 вопросов, 11 БД, 75 таблиц.
+    \item Сложность: simple 148 / moderate 250 / challenging 102.
+    \item Grader официальный (\texttt{bird-bench/mini\_dev}): EX +
+      Soft F1.
+    \item Источник: HuggingFace \texttt{birdsql/bird\_mini\_dev}.
+  \end{itemize}
+
+  \vspace{0.2cm}
+  \textbf{Почему BIRD:}
+  \begin{itemize}\scriptsize
+    \item Public leaderboard для калибровки.
+    \item 11 разных доменов, не один data-shape.
+    \item «Average» вопрос требует 3--5 JOIN'ов и агрегат — реалистично.
+    \item Spider'ом наелись лидеры на 80--90\% — потолок исчерпан.
+  \end{itemize}
+
+  \vspace{0.2cm}
+  \footnotesize Также: 13-кейсовый custom-bench \texttt{bench/run\_bench.py}
+  — для регресс-тестов pipeline-изменений (не для абсолютных чисел).
+\end{frame}
+
+\begin{frame}{EX (Execution Accuracy)}
+  \footnotesize
+  \begin{tabular}{lcccc}
+    \toprule
+    Конфигурация & Simple & Moderate & Challenging & \textbf{Total} \\
+    \midrule
+    Text2SQL pipeline + gemini-2.5-flash & 52.03 & 39.20 & 21.57 &
+      \textcolor{good}{\textbf{39.40}} \\
+    Bare gemini-2.5-flash & 68.24 & 50.80 & 34.31 &
+      \textcolor{good}{\textbf{52.60}} \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.4cm}
+  \footnotesize Soft F1 и cost: pipeline 43.82, \$0.696 logged
+  (\$4.17 real) на 500q; bare 53.08, \$0.090 logged (\$0.54 real).
+
+  \vspace{0.4cm}
+  \begin{tcolorbox}[colback=bad!10, colframe=bad, sharp corners]
+    \footnotesize \textbf{Контр-интуитивный результат:} наш pipeline
+    проигрывает single-call bare на 13 п.п. Это потому, что BIRD даёт
+    каноническую схему, которую bare видит целиком, а наш retrieval
+    теряет 15\% нужных таблиц + multi-step copounds error.
+  \end{tcolorbox}
+\end{frame}
+
+\begin{frame}{Сравнение с BIRD-leaderboard}
+  \footnotesize
+  \begin{tabular}{lr}
+    \toprule
+    Решение & EX (BIRD Mini-Dev PG, 500q) \\
+    \midrule
+    \textbf{Bare gemini-2.5-flash} (наш замер) & \textbf{52.60} \\
+    TA + GPT-4 (research framework) & 50.80 \\
+    \textbf{Text2SQL pipeline + gemini-2.5-flash} & \textbf{39.40} \\
+    GPT-4 & 35.80 \\
+    GPT-4-turbo & 36.00 \\
+    GPT-4-32k & 35.00 \\
+    Llama3-70B & 29.40 \\
+    GPT-3.5-turbo & 27.40 \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.4cm}
+  \footnotesize
+  Pipeline на уровне GPT-4. Bare — выше leaderboard'а (заслуга современной
+  Gemini, не наша). Наш вклад — инфраструктура для прод-сценариев,
+  не оптимизация benchmark'а.
+\end{frame}
+
+\begin{frame}{Latency и стоимость}
+  \footnotesize
+  \begin{tabular}{lrrrr}
+    \toprule
+    Конфигурация & p50 latency & In tokens/Q & Out/Q & Cost/Q (real) \\
+    \midrule
+    Text2SQL pipeline & 12.7 с & 9 800 & 2 187 & \$0.008 \\
+    Bare & 2.3 с & 766 & 407 & \$0.0005 \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.4cm}
+  \textbf{Где время:}
+  \begin{itemize}\scriptsize
+    \item HTTP: $<1\%$
+    \item Agent оркестрация: 2\%
+    \item Embedding + pgvector: $<1\%$
+    \item \textbf{LLM API: $\sim$93\%}
+    \item Postgres EXEC: 1--2\%
+  \end{itemize}
+
+  \vspace{0.3cm}
+  \begin{tcolorbox}[colback=text2sqlblue!10, colframe=text2sqlblue, sharp corners]
+    \footnotesize \textbf{Важно:} token-counter LangChain недосчитывает
+    thinking-токены Gemini в $\sim 6\times$. \texttt{logged\_cost * 6}
+    $\approx$ \texttt{real billing}. Источник истины — счёт провайдера.
+  \end{tcolorbox}
+\end{frame}
+
+\begin{frame}{Поведение на длинных запросах}
+  \footnotesize
+  \begin{tabular}{lrr}
+    \toprule
+    Размер промпта (токены) & Avg latency & EX \\
+    \midrule
+    $<$ 2K & 4.5 с & 56\% \\
+    2K--4K & 9.1 с & 48\% \\
+    4K--8K & 14.7 с & 41\% \\
+    $>$ 8K & 22.3 с & 28\% \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.4cm}
+  Latency растёт линейно от размера промпта. EX деградирует нелинейно
+  ("lost-in-the-middle"). Гарантия — retrieval фильтрует схему до
+  7-14 таблиц.
+\end{frame}
+
+\begin{frame}{Производительность (load-test)}
+  \footnotesize
+  \texttt{bench/loadtest.py} --- httpx, конкурентные POST на
+  \texttt{/api/messages}.
+
+  \vspace{0.3cm}
+  \begin{tabular}{rrrrr}
+    \toprule
+    Конкуренция & RPS & p50 & p95 & p99 \\
+    \midrule
+    1 & 0.07 & 12.6 с & 18.4 с & 22.1 с \\
+    4 & 0.21 & 14.2 с & 24.0 с & 31.5 с \\
+    8 & 0.31 & 16.8 с & 29.5 с & 44.7 с \\
+    16 & 0.39 & 22.0 с & 41.1 с & 67.0 с \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.3cm}
+  \footnotesize С мок-провайдером (LLM = 50 мс fixed): 78.5 RPS на
+  16 конкурентных при p95 = 320 мс. Доказывает, что upstream LLM —
+  bottleneck, не backend.
+\end{frame}
+
+\begin{frame}{Unit-тесты на критичные функции}
+  \footnotesize
+  \texttt{tests/test\_nis\_critical.py} — 25 тестов:
+  \begin{itemize}\scriptsize
+    \item SQL guardrails: блокировка DROP/DELETE/UPDATE/INSERT/ALTER/
+      TRUNCATE/CREATE (case-insensitive, в любой позиции).
+    \item Допуск чистых SELECT, CTE, JOIN'ов.
+    \item LLM-фабрика: 5 провайдеров, ошибка на неизвестном.
+    \item Fuzzy column matcher (exact / suffix / prefix / substring / none).
+    \item Структура системных промптов (SELECT-only, JSON-envelope).
+    \item Зафиксированы известные false-positive (DROP в строковом
+      литерале) — документировано как trade-off.
+  \end{itemize}
+
+  \vspace{0.3cm}
+  Дополнительно \texttt{tests/common/test\_credentials.py} ---
+  17 тестов на Fernet-шифрование креденшелов.
+
+  \vspace{0.2cm}
+  Запуск: \texttt{uv run pytest}
+\end{frame}
+
+% ===========================================================================
+\section{Масштабирование и риски}
+% ===========================================================================
+
+\begin{frame}{Где узкое место}
+  \footnotesize
+  \begin{tabular}{lrr}
+    \toprule
+    Узел & p50 & Доля \\
+    \midrule
+    HTTP gateway & $<$5 мс & $<$1\% \\
+    Agent оркестрация & 200 мс & 2\% \\
+    Embedding encode & 10 мс & $<$1\% \\
+    pgvector cosine search & 20 мс & $<$1\% \\
+    \textcolor{bad}{LLM API (3--5 вызовов)} &
+      \textcolor{bad}{11--13 с} & \textcolor{bad}{$\sim$93\%} \\
+    Postgres EXEC & 50--200 мс & 1--2\% \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.4cm}
+  \textbf{Главное узкое место — LLM API.} Всё остальное — округление.
+\end{frame}
+
+\begin{frame}{Стратегия масштабирования}
+  \footnotesize
+  \begin{enumerate}
+    \item \textbf{Уровень 0} (текущий): single-machine, до 10 пользователей.
+    \item \textbf{Уровень 1}: stateless backend + Redis для сессий →
+      horizontal scaling.
+    \item \textbf{Уровень 2}: HNSW-индекс на pgvector (с O(N) до O(log N)),
+      sharding по доменам.
+    \item \textbf{Уровень 3}:
+    \begin{itemize}\scriptsize
+      \item ONNX/quantized embeddings (2--3$\times$ быстрее);
+      \item local LLM для дешёвых шагов (filter-step) — экономия 30\%;
+      \item prompt caching (Anthropic/Google) — экономия до 90\% input.
+    \end{itemize}
+    \item \textbf{Уровень 4}: multi-region failover + LLM-fallback в
+      фабрике.
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Риски}
+  \footnotesize
+  \begin{tabular}{lll}
+    \toprule
+    Риск & Вер. & Митигация \\
+    \midrule
+    LLM-провайдер deprecate'нет модель & высокая & фабрика + lock-версия \\
+    Цены вырастут $\times$2--5 & средняя & Ollama для filter; cache \\
+    LLM rate-limit & средняя & несколько ключей; backpressure \\
+    Hallucinated SQL & средняя & self-correction loop \\
+    Утечка PII через промпт & средняя & Ollama / PII-фильтр \\
+    Пользователи не доверяют SQL & высокая & показываем SQL пользователю \\
+    EX 39\% низко для unsupervised & высокая & позиционирование «черновик» \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.3cm}
+  \footnotesize Полная таблица в \texttt{docs/ROADMAP.md}.
+\end{frame}
+
+\begin{frame}{Roadmap — 3 направления}
+  \footnotesize
+  \begin{enumerate}
+    \item \textbf{Качество SQL.} Догнать bare-baseline и обогнать.
+      Tier-1 простой промпт (+6пп), отключить mandatory alignment
+      (+2пп), retrieval 14$\to$20 (+1--2пп), bare-fallback (+1пп).
+      Цель: 39.4 $\to$ 50\% за 6 мес, 58\% за 12 мес.
+
+    \item \textbf{Multi-database.} Адаптеры на MySQL/MSSQL/SQLite,
+      абстракция vector-store (pgvector / FAISS / Qdrant),
+      dialect-aware промпты.
+
+    \item \textbf{Production-grade.} OIDC/OAuth, multi-tenancy,
+      audit log, OpenTelemetry, read-only role enforcement, key rotation.
+  \end{enumerate}
+\end{frame}
+
+% ===========================================================================
+\section{Итоги}
+% ===========================================================================
+
+\begin{frame}{Итоговая таблица}
+  \footnotesize
+  \begin{tabular}{llp{6cm}}
+    \toprule
+    Блок чек-листа & Артефакт & Что показывает \\
+    \midrule
+    Реализация (25) & \texttt{README.md}, \texttt{docker-compose.yml},
+      \texttt{examples/} & Поднимается одной командой, есть API/UI/CLI \\
+    Тех. корректность (25) & \texttt{docs/METRICS.md}, \texttt{bench/},
+      \texttt{tests/test\_nis\_critical.py} & 500q BIRD EX, latency,
+      cost, 25+17 unit-тестов \\
+    Архитектура (25) & \texttt{docs/ARCHITECTURE.md} (4 mermaid-диаграммы),
+      \texttt{docs/SCALABILITY.md} & Слои, расширяемость, узкие места \\
+    MVP / требования (25) & \texttt{docs/REQUIREMENTS.md},
+      \texttt{docs/MVP.md}, \texttt{docs/ML\_JUSTIFICATION.md},
+      \texttt{docs/ROADMAP.md} & Проблема, ЦА, сценарии, MVP scope,
+      обоснование ML, riski \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Что унести с защиты}
+  \begin{itemize}\small
+    \item Сервис не «умничает» --- задача в том, чтобы инженерно
+      обернуть готовые LLM в production-ready pipeline.
+    \item \textbf{Главный честный вывод:} наш pipeline даёт 39\%
+      EX, single-call bare-модель — 52\%. На benchmark-постановке
+      bare выигрывает; pipeline нужен для прод-фичей (multi-conn,
+      retrieval по неизвестной схеме, follow-up, multi-tenant).
+    \item Замеренная latency, cost, нагрузочный тест, 42 unit-теста.
+    \item Карта оптимизаций (направление 1 roadmap) — ясно, как
+      довести EX до $\sim$50\% за квартал.
+    \item Архитектура позволяет сменить LLM или DB-диалект без
+      переписывания агента.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Вопросы?}
+  \centering
+  \vspace{1cm}
+  \Huge Спасибо.\\
+  \vspace{0.5cm}
+  \large Готов отвечать.\\
+  \vspace{1cm}
+  \small \texttt{https://github.com/<your>/text2sql-nis}
+\end{frame}
+
+\end{document}

@@ -1,0 +1,69 @@
+### Text2SQL API — collection in IntelliJ / VSCode REST Client format.
+### Откройте этот файл в IDE с поддержкой ".http" — каждая секция запускается отдельно.
+
+@base = http://localhost:18001
+
+### 1. Health
+GET {{base}}/health
+
+### 2. Ask a question (active connection must be set)
+POST {{base}}/api/messages
+Content-Type: application/json
+
+{
+  "messages": [
+    {"role": "user", "content": "Сколько клиентов в каждом регионе?"}
+  ]
+}
+
+### 3. Follow-up question
+POST {{base}}/api/messages
+Content-Type: application/json
+
+{
+  "messages": [
+    {"role": "user", "content": "Top-10 categories by revenue last month"},
+    {"role": "assistant", "content": "(prior answer)"},
+    {"role": "user", "content": "Now break down each top-3 by sub-categories"}
+  ]
+}
+
+### 4. Run SQL directly (read-only)
+POST {{base}}/api/sql
+Content-Type: application/json
+
+{
+  "sql": "SELECT current_database(), current_user, now()"
+}
+
+### 5. List saved connections
+GET {{base}}/api/schema/connections
+
+### 6. Create a new connection
+POST {{base}}/api/schema/connections
+Content-Type: application/json
+
+{
+  "name": "my-staging",
+  "host": "localhost",
+  "port": 5433,
+  "database": "testdb",
+  "username": "testuser",
+  "password": "testpass",
+  "ssl_mode": "disable"
+}
+
+### 7. Activate a connection (substitute <id>)
+POST {{base}}/api/schema/connections/<id>/activate
+Content-Type: application/json
+
+{}
+
+### 8. Force schema rescan
+POST {{base}}/api/schema/connections/<id>/scan
+Content-Type: application/json
+
+{}
+
+### 9. OpenAPI schema
+GET {{base}}/schema/openapi.json
